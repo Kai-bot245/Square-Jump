@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Square Jump</title>
+<style>
+body { margin:0; overflow:hidden; font-family:sans-serif; background: linear-gradient(120deg,#1a1a1a,#0a0a0a); }
+#game, #menu, #levelSelect { position:absolute; width:100vw; height:100vh; overflow:hidden; display:flex; align-items:center; justify-content:center; flex-direction:column; }
+#game { display:none; }
+#player { position:absolute; bottom:50px; left:50px; width:50px; height:50px; background: linear-gradient(45deg,#00f,#00c); border:2px solid #0ff; box-shadow:0 0 10px #0ff;}
+.spike { position:absolute; width:50px; height:50px; background:red; clip-path: polygon(50% 0%, 100% 100%, 0% 100%); border:2px solid #f00; box-shadow:0 0 6px #f00;}
+.death-circle { background: cyan; border-radius:50%; width:20px; height:20px; transform:translate(-50%,-50%); pointer-events:none; animation:expand 0.5s forwards ease-out; box-shadow:0 0 20px cyan;}
+.particle { position:absolute; width:5px; height:5px; border-radius:50%; background:cyan; pointer-events:none; box-shadow:0 0 5px cyan;}
+#attempts { position:absolute; top:10px; left:10px; font-size:20px; font-weight:bold; color:#0ff; text-shadow:0 0 5px #0ff;}
+button { font-size:24px; padding:10px 20px; margin:10px; cursor:pointer; }
+@keyframes expand { from{width:20px;height:20px;opacity:1;} to{width:150px;height:150px;opacity:0;} }
+</style>
+</head>
+<body>
+
+<!-- Main Menu -->
+<div id="menu">
+    <h1 style="color:#0ff; font-size:60px; text-shadow:0 0 10px #0ff;">Square Jump</h1>
+    <button id="playBtn">Play</button>
+</div>
+
+<!-- Level Select -->
+<div id="levelSelect" style="display:none;">
+    <h2 style="color:#0ff; text-shadow:0 0 5px #0ff;">Select Level</h2>
+    <div id="levelButtons"></div>
+</div>
+
+<!-- Game Screen -->
+<div id="game">
+    <div id="player"></div>
+    <div id="attempts">Attempts: 1</div>
+</div>
+
+<script>
+// --- Sounds ---
+function playJumpSound() {
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const oscillator = audioCtx.createOscillator();
+    const gainNode = audioCtx.createGain();
+    oscillator.type = 'triangle';
+    oscillator.frequency.setValueAtTime(300, audioCtx.currentTime);
+    oscillator.frequency.exponentialRampToValueAtTime(100, audioCtx.currentTime + 0.2);
+    gainNode.gain.setValueAtTime(0.5, audioCtx.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.2);
+    oscillator.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+    oscillator.start();
+    oscillator.stop(audioCtx.currentTime + 0.2);
+}
+
+function playDeathSound() {
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const bufferSize = audioCtx.sampleRate * 0.3;
+    const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) data[i] = (Math.random() * 2 - 1) * Math.exp(-i / bufferSize);
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = buffer;
+    const gainNode = audioCtx.createGain();
+    gainNode.gain.setValueAtTime(1, audioCtx.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.3);
+    noise.connect(gainNode);
+    gainNode.connect(audioCtx.destination);
+    noise.start();
+}
+
+// --- Game Variables ---
+const menu = document.getElementById('menu');
+const levelSelect = document.getElementById('levelSelect');
+const levelButtonsDiv = document.getElementById('levelButtons');
+const game = document.getElementById('game');
+const player = document.getElementById('player');
+const attemptsDisplay = document.getElementById('attempts');
+
+let playerBottom = 50;
+let isJumping = false;
+let isFalling = false;
+let spikes = [];
+let spikeSpeed = 6;
+let attempts = 1;
+let passedSpikes = 0;
+let totalSpikes = 15;
+let spikeSpawner;
+let currentLevel = 1;
+
+// --- Level Configuration (15 spikes to win each) ---
+const levels = [
+    {spikeSpeed: 6, spawnRate: 1500, totalSpikes:15},
+    {spikeSpeed: 7, spawnRate: 1400, totalSpikes:15},
+    {spikeSpeed: 8, spawnRate: 1300, totalSpikes:15},
+    {spikeSpeed: 9, spawnRate: 1200, totalSpikes:15},
+    {spikeSpeed:10, spawnRate: 1100, totalSpikes:15},
+];
+
+// --- Menu Logic ---
+document.getElementById('playBtn').addEventListener('click',()=>{
+    menu.style.display = 'none';
+    levelSelect.style.display = 'flex';
+    levelButtonsDiv.innerHTML = '';
+    levels.forEach((lvl,i)=>{
+        const btn = document.createElement('button');
+        btn.textContent = 'Level '+(i+1);
+        btn.onclick = ()=>startLevel(i+1);
+        levelButtonsDiv.appendChild(btn);
+    });
+});
+
+function startLevel(levelNum){
+    currentLevel = levelNum;
+    const lvl = levels[levelNum-1];
+    spikeSpeed = lvl.spikeSpeed;
+    totalSpikes = lvl.totalSpikes;
+    menu.style.display = 'none';
+    levelSelect.style.display = 'none';
+    game.style.display = 'block';
+    resetGame();
+    spawnSpike();
+    gameLoop();
+}
+
+// --- Player Functions ---
+function jump() {
+    if(isJumping) return;
+    playJumpSound();
+    isJumping = true; isFalling = false;
+    let initial = playerBottom;
+    let up = setInterval(()=>{
+        if(playerBottom >= initial + 100){ clearInterval(up); startFall(); } 
+        else { playerBottom += 4; updatePlayer(); }
+    },20);
+}
+
+function startFall() {
+    isFalling = true;
+    let down = setInterval(()=>{
+        playerBottom -= 4; updatePlayer();
+        if(playerBottom <= 50){ playerBottom = 50; clearInterval(down); isJumping=false; isFalling=false; }
+    },20);
+}
+
+document.addEventListener('keydown', e => { if(e.code==='Space') jump(); });
+function updatePlayer(){ player.style.bottom = playerBottom+'px'; }
+
+// --- Spikes ---
+function spawnSpike() {
+    const spike = document.createElement('div');
+    spike.classList.add('spike');
+    spike.style.left = game.offsetWidth+'px';
+    spike.style.bottom = '50px';
+    game.appendChild(spike);
+    spikes.push({el:spike, x:game.offsetWidth});
+    spikeSpawner = setTimeout(spawnSpike, levels[currentLevel-1].spawnRate);
+}
+
+// --- Game Loop ---
+function gameLoop() {
+    spikes.forEach(s => {
+        s.x -= spikeSpeed;
+        s.el.style.left = s.x+'px';
+        const spikeRect = s.el.getBoundingClientRect();
+        const playerRect = player.getBoundingClientRect();
+
+        if(playerRect.right>spikeRect.left && playerRect.left<spikeRect.right &&
+           playerRect.bottom>spikeRect.top && playerRect.top<spikeRect.bottom){
+               playDeathSound();
+               attempts++; attemptsDisplay.textContent='Attempts: '+attempts;
+               showDeathCircle(); showParticles(); resetGame();
+        }
+
+        if(s.x + 50 < 0){
+            if(s.el.parentNode) game.removeChild(s.el);
+            spikes = spikes.filter(sp => sp !== s);
+            passedSpikes++;
+            if(passedSpikes >= totalSpikes){
+                endLevel();
+            }
+        }
+    });
+    requestAnimationFrame(gameLoop);
+}
+
+// --- Death Effects ---
+function showDeathCircle(){
+    const circle = document.createElement('div');
+    circle.classList.add('death-circle');
+    const rect = player.getBoundingClientRect();
+    circle.style.position='fixed';
+    circle.style.left = (rect.left+rect.width/2)+'px';
+    circle.style.top = (rect.top+rect.height/2)+'px';
+    game.appendChild(circle);
+    setTimeout(()=>{ if(circle.parentNode) game.removeChild(circle); },500);
+}
+
+function showParticles(){
+    const rect = player.getBoundingClientRect();
+    const cx = rect.left+rect.width/2;
+    const cy = rect.top+rect.height/2;
+    for(let i=0;i<20;i++){
+        const p = document.createElement('div');
+        p.classList.add('particle');
+        p.style.left=cx+'px'; p.style.top=cy+'px';
+        game.appendChild(p);
+        const angle = Math.random()*2*Math.PI;
+        const speed = Math.random()*6+2;
+        let dx=Math.cos(angle)*speed; let dy=Math.sin(angle)*speed; let life=0;
+        let interval=setInterval(()=>{
+            life++;
+            p.style.left=(parseFloat(p.style.left)+dx)+'px';
+            p.style.top=(parseFloat(p.style.top)+dy)+'px';
+            p.style.opacity = 1-life/30;
+            if(life>=30){ clearInterval(interval); if(p.parentNode) game.removeChild(p); }
+        },20);
+    }
+}
+
+// --- Reset Game ---
+function resetGame(){
+    spikes.forEach(s=>{ if(s.el.parentNode) game.removeChild(s.el); });
+    spikes=[]; playerBottom=50; updatePlayer(); isJumping=false; isFalling=false; passedSpikes=0;
+}
+
+// --- End Level ---
+function endLevel() {
+    clearTimeout(spikeSpawner);
+    spikes.forEach(s => { if(s.el.parentNode) game.removeChild(s.el); });
+    spikes = [];
+
+    const message = document.createElement('div');
+    message.textContent = "Level Complete!";
+    message.style.position = 'fixed';
+    message.style.top = '50%';
+    message.style.left = '50%';
+    message.style.transform = 'translate(-50%, -50%)';
+    message.style.fontSize = '50px';
+    message.style.color = '#0ff';
+    message.style.textShadow = '0 0 10px #0ff';
+    document.body.appendChild(message);
+
+    setTimeout(()=>{
+        document.body.removeChild(message);
+        game.style.display = 'none';
+        menu.style.display = 'flex';
+    },5000);
+}
+
+// --- Start ---
+updatePlayer();
+</script>
+</body>
+</html>
